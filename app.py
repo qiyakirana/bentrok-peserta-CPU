@@ -1,13 +1,14 @@
 """Cek Bentrok Peserta - versi sederhana.
 
 Upload daftar peserta (template: PN, Nama, Area, ..., TGL PENDIDIKAN)
--> dicek dulu -> kalau tidak bentrok baru bisa disimpan.
-Nama pendidikan + tanggal sama dengan yang sudah ada -> tanya input ulang (data lama diganti).
+-> "Data saved" + daftar PN yang bentrok (sudah terdaftar di program lain
+pada tanggal yang sama, dari akademi mana pun).
 
 Database:
 - Uji coba: SQLite (file bentrok.db), tanpa setting apa pun.
 - Dipakai bersama: isi Secrets DATABASE_URL dengan alamat PostgreSQL (Supabase).
 """
+import html
 import io
 import os
 import re
@@ -285,9 +286,76 @@ def template():
 
 
 # ---------- tampilan ----------
+TUA, MUDA, LANGIT, TINTA = "#0857c3", "#307fe2", "#71c5eb", "#0b2a57"
+CSS = f"""<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html, body, [class*="css"], .stApp, button, input, textarea, select {{font-family:'Inter',sans-serif !important}}
+#MainMenu, footer, [data-testid="stDecoration"] {{display:none}}
+[data-testid="stHeader"] {{background:transparent}}
+.block-container {{padding-top:1.6rem; max-width:1200px}}
+.bn {{background:linear-gradient(120deg,{TUA} 0%,{MUDA} 70%,{LANGIT} 140%); color:#fff; border-radius:16px;
+      padding:26px 30px; margin-bottom:18px; box-shadow:0 8px 24px rgba(8,87,195,.18)}}
+.bn .k {{font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; opacity:.85}}
+.bn h1 {{color:#fff; font-size:30px; font-weight:800; margin:4px 0 6px; padding:0}}
+.bn p {{margin:0; font-size:14px; opacity:.92}}
+.stTabs [role="tablist"] {{gap:8px; border-bottom:none !important; box-shadow:none !important; margin-bottom:6px}}
+.stTabs [role="tablist"] > div:not([role="tab"]) {{display:none !important}}
+.stTabs [role="tab"] {{background:#fff; border:1px solid #bcdcf3 !important; border-radius:999px;
+      padding:8px 20px !important; height:auto; margin:0; cursor:pointer}}
+.stTabs [role="tab"]::after, .stTabs [role="tab"]::before {{display:none !important}}
+.stTabs [role="tab"][aria-selected="true"] {{background:{TUA}; border-color:{TUA} !important}}
+.stTabs [role="tab"][aria-selected="true"] p {{color:#fff !important}}
+.stTabs [role="tab"] p {{font-weight:600}}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{display:none !important}}
+.lk {{display:flex; gap:8px; margin:4px 0 16px; flex-wrap:wrap}}
+.lk div {{flex:1; min-width:150px; background:#fff; border:1px solid #bcdcf3; border-radius:12px; padding:10px 14px;
+          font-size:13px; color:#6b85a8; font-weight:600}}
+.lk div b {{display:inline-grid; place-items:center; width:24px; height:24px; border-radius:50%; background:#e6f1fc;
+            color:{TUA}; margin-right:8px; font-size:12px}}
+.lk .on {{border-color:{TUA}; color:{TINTA}; box-shadow:0 0 0 2px rgba(8,87,195,.12)}}
+.lk .on b {{background:{TUA}; color:#fff}}
+.lk .ok b {{background:{LANGIT}; color:{TINTA}}}
+.kt {{border-radius:12px; padding:14px 18px; margin:10px 0; font-size:14px; line-height:1.5; border:1px solid}}
+.kt .j {{font-weight:700; font-size:15px; display:block; margin-bottom:2px}}
+.kt.aman {{background:#e6f5fc; border-color:{LANGIT}; color:{TINTA}}}
+.kt.bentrok {{background:{TUA}; border-color:{TUA}; color:#fff}}
+.kt.ulang {{background:#fff; border:2px solid {MUDA}; color:{TINTA}}}
+.kt.ulang .j {{color:{TUA}}}
+.kt.info {{background:#fff; border-color:#bcdcf3; color:{TINTA}}}
+.kt.saved {{background:linear-gradient(120deg,{TUA},{MUDA}); border:none; color:#fff; padding:20px 22px}}
+.kt.saved .j {{font-size:18px}}
+.ch {{display:inline-block; background:#e6f1fc; color:{TUA}; border-radius:999px; padding:3px 12px;
+       font-size:12.5px; font-weight:600; margin:2px 4px 2px 0}}
+.kp {{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:6px 0 16px}}
+.kp div {{background:#fff; border:1px solid #bcdcf3; border-radius:14px; padding:14px 18px}}
+.kp span {{font-size:12.5px; color:#6b85a8; font-weight:600}}
+.kp b {{display:block; font-size:28px; color:{TUA}; font-weight:800; line-height:1.25}}
+.kp div:first-child {{background:{TUA}; border-color:{TUA}}} .kp div:first-child span, .kp div:first-child b {{color:#fff}}
+.stButton button, .stDownloadButton button {{border-radius:10px; font-weight:600}}
+[data-testid="stFileUploaderDropzone"] {{background:#fff; border:2px dashed {LANGIT}; border-radius:12px}}
+[data-testid="stVerticalBlockBorderWrapper"] {{background:#fff; border-radius:14px}}
+@media(max-width:700px) {{.kp {{grid-template-columns:repeat(2,minmax(0,1fr))}} .bn h1 {{font-size:23px}}}}
+</style>"""
+
+
+def kotak(jenis, judul, isi=""):
+    st.markdown(f'<div class="kt {jenis}"><span class="j">{judul}</span>{isi}</div>', unsafe_allow_html=True)
+
+
+def langkah(aktif, selesai=0, tempat=st):
+    nama = ["Isi data & upload", "Cek bentrok", "Simpan"]
+    tempat.markdown('<div class="lk">' + "".join(
+        f'<div class="{"on" if i == aktif else "ok" if i <= selesai else ""}"><b>{"✓" if i <= selesai else i}</b>{n}</div>'
+        for i, n in enumerate(nama, 1)) + "</div>", unsafe_allow_html=True)
+
+
 st.set_page_config(page_title="Cek Bentrok Peserta", page_icon="📅", layout="wide")
-st.title("Cek Bentrok Peserta")
-tab1, tab2 = st.tabs(["Input peserta", "Semua program"])
+st.markdown(CSS, unsafe_allow_html=True)
+st.markdown('<div class="bn"><div class="k">Learning Command Center · BRI Corporate University</div>'
+            '<h1>Cek Bentrok Peserta</h1>'
+            '<p>Upload daftar peserta, sistem cek otomatis apakah ada PN yang sudah ikut pendidikan lain '
+            'di hari yang sama, dari akademi mana pun.</p></div>', unsafe_allow_html=True)
+tab1, tab2 = st.tabs(["📝  Input peserta", "📋  Semua program"])
 
 
 def halaman_input():
@@ -297,82 +365,111 @@ def halaman_input():
         st.session_state.form += 1
         st.session_state.pop("hasil", None)
 
-    c0, c00 = st.columns(2)
-    c0.download_button("Download template", template(), "Template Peserta.xlsx")
-    c00.button("🔄 Upload file baru", on_click=form_baru, key="baru_atas")
-
+    atas = st.empty()  # penanda langkah selalu di paling atas
     hasil = st.session_state.get("hasil")
     if hasil:  # sudah tersimpan
-        st.success(hasil)
+        langkah(0, 3, atas)
+        kotak("saved", "✅ Data saved", hasil)
         st.button("🔄 Upload file baru", on_click=form_baru, type="primary", key="baru_bawah")
         return
 
-    c1, c2 = st.columns(2)
-    akademi = c1.selectbox("Akademi", AKADEMI, key=f"ak{k}")
-    nama = c2.text_input("Nama program + batch", key=f"nm{k}")
-    oleh = c1.text_input("Nama / PN penginput", key="oleh")  # penginput tetap diingat
-    f = st.file_uploader("Upload daftar peserta (pakai template, termasuk kolom TGL PENDIDIKAN)",
-                         type=["xlsx", "csv"], key=f"fl{k}")
+    with st.container(border=True):
+        a1, a2 = st.columns([3, 1])
+        a1.markdown("**Data pendidikan**")
+        a2.download_button("⬇️ Download template", template(), "Template Peserta.xlsx", width="stretch")
+        c1, c2 = st.columns(2)
+        akademi = c1.selectbox("Akademi", AKADEMI, key=f"ak{k}")
+        nama = c2.text_input("Nama program + batch", key=f"nm{k}", placeholder="contoh: Pelatihan Kredit Mikro Batch 1")
+        oleh = c1.text_input("Nama / PN penginput", key="oleh")  # penginput tetap diingat
+        f = st.file_uploader("Upload daftar peserta (pakai template, termasuk kolom TGL PENDIDIKAN)",
+                             type=["xlsx", "csv"], key=f"fl{k}")
 
     if f is None or not nama.strip():
-        st.info("Isi nama program dan upload file. Data dicek dulu, belum langsung tersimpan.")
+        langkah(1, 0, atas)
+        kotak("info", "Belum ada yang disimpan",
+              "Isi nama program dan upload file. Data akan dicek dulu sebelum bisa disimpan.")
         return
     try:
         peserta, dobel = baca_file(f)
     except Exception as ex:
-        st.error(f"File tidak bisa dibaca: {ex}")
+        langkah(1, 0, atas)
+        kotak("bentrok", "File tidak bisa dibaca", html.escape(str(ex)))
+        st.button("🔄 Upload file baru", on_click=form_baru, type="primary", key=f"er{k}")
         return
 
     hari = sorted({t for ts in peserta["Tanggal"] for t in ts})
-    st.caption(f"{len(peserta)} peserta · tanggal: " + ", ".join(t.strftime("%a %d/%m/%Y") for t in hari))
-    if dobel:
-        st.info(f"PN ganda di file ini, hanya disimpan sekali: {', '.join(dobel)}")
-
     sama = cari_sama(nama, peserta)
     bentrok = cek_calon(peserta, sama)
+    langkah(2 if not bentrok.empty else 3, 1 if not bentrok.empty else 2, atas)
+
+    st.markdown(f'<span class="ch">👥 {len(peserta)} peserta</span>'
+                + "".join(f'<span class="ch">📅 {t.strftime("%a %d/%m/%Y")}</span>' for t in hari),
+                unsafe_allow_html=True)
+    if dobel:
+        kotak("info", "PN ganda di file ini", f"Hanya disimpan sekali: {html.escape(', '.join(dobel))}")
 
     if not bentrok.empty:  # ada bentrok -> tidak bisa disimpan
-        st.error(f"⚠️ {bentrok['PN'].nunique()} PN bentrok dengan program lain di hari yang sama. "
-                 "Data BELUM disimpan. Perbaiki file, lalu upload file baru.")
+        kotak("bentrok", f"⚠️ {bentrok['PN'].nunique()} PN bentrok dengan program lain di hari yang sama",
+              "Data BELUM disimpan. Perbaiki file, lalu upload file baru.")
         st.dataframe(bentrok, hide_index=True, width="stretch")
         st.button("🔄 Upload file baru", on_click=form_baru, type="primary", key=f"ul{k}")
         return
 
-    st.success("✅ Tidak ada PN yang bentrok. Data siap disimpan.")
+    kotak("aman", "✅ Tidak ada PN yang bentrok", "Data siap disimpan.")
     ganti = ()
     if sama:
-        st.warning("**PENDIDIKAN SUDAH TERINPUT. APAKAH ANDA INGIN MENGINPUT ULANG?**  \n"
-                   "Kalau ya, data sebelumnya untuk pendidikan ini akan dihapus dan diganti dengan file ini.")
-        y, t = st.columns(2)
-        if y.button("Ya, input ulang", type="primary", key=f"ya{k}"):
+        kotak("ulang", "PENDIDIKAN SUDAH TERINPUT. APAKAH ANDA INGIN MENGINPUT ULANG?",
+              "Kalau ya, data sebelumnya untuk pendidikan ini akan dihapus dan diganti dengan file ini.")
+        y, t, _ = st.columns([1, 1, 3])
+        if y.button("Ya, input ulang", type="primary", key=f"ya{k}", width="stretch"):
             ganti = tuple(sama)
         else:
-            t.button("Tidak, batal", on_click=form_baru, key=f"tdk{k}")
+            t.button("Tidak, batal", on_click=form_baru, key=f"tdk{k}", width="stretch")
             return
     else:
-        s1, s2 = st.columns(2)
-        if not s1.button("💾 Simpan data", type="primary", key=f"sv{k}"):
-            s2.button("Batal", on_click=form_baru, key=f"bt{k}")
+        s1, s2, _ = st.columns([1, 1, 3])
+        if not s1.button("💾 Simpan data", type="primary", key=f"sv{k}", width="stretch"):
+            s2.button("Batal", on_click=form_baru, key=f"bt{k}", width="stretch")
             return
 
     pid, telat = simpan(akademi, nama.strip(), peserta, oleh.strip(), ganti)
     if pid is None:  # ada yang menyimpan duluan di detik yang sama
-        st.error("Barusan ada data lain yang tersimpan dan bikin bentrok. Cek ulang:")
+        kotak("bentrok", "Barusan ada data lain yang tersimpan dan bikin bentrok", "Cek ulang tabel di bawah.")
         st.dataframe(telat, hide_index=True, width="stretch")
         return
-    st.session_state.hasil = (f"✅ Data saved: {len(peserta)} peserta untuk '{nama.strip()}' (ID {pid})."
+    st.session_state.hasil = (f"{len(peserta)} peserta untuk <b>{html.escape(nama.strip())}</b> (ID {pid})."
                               + (" Data sebelumnya sudah diganti." if ganti else ""))
     st.rerun()
+
+
+def halaman_semua():
+    df = semua()
+    if df.empty:
+        kotak("info", "Belum ada program", "Program yang sudah disimpan akan muncul di sini.")
+        return
+    pilih = st.multiselect("Filter akademi", AKADEMI, placeholder="Semua akademi")
+    if pilih:
+        df = df[df["Akademi"].isin(pilih)]
+    st.markdown(f"""<div class="kp">
+        <div><span>Program</span><b>{len(df)}</b></div>
+        <div><span>Total peserta</span><b>{int(df["Peserta"].sum()):,}</b></div>
+        <div><span>Akademi</span><b>{df["Akademi"].nunique()}</b></div>
+        <div><span>Hari pendidikan</span><b>{int(df["Hari"].sum())}</b></div></div>""".replace(",", "."),
+                unsafe_allow_html=True)
+    st.dataframe(df, hide_index=True, width="stretch")
+    if not df.empty:
+        with st.container(border=True):
+            pid = st.selectbox("Lihat bentrok untuk program", df["ID"],
+                               format_func=lambda i: f"{i} · {df.set_index('ID').loc[i, 'Program']}")
+            b = cek(int(pid))
+            if b.empty:
+                kotak("aman", "✅ Tidak ada bentrok")
+            else:
+                st.dataframe(b, hide_index=True, width="stretch")
 
 
 with tab1:
     halaman_input()
 
 with tab2:
-    df = semua()
-    st.dataframe(df, hide_index=True, width="stretch")
-    if not df.empty:
-        pid = st.selectbox("Lihat bentrok untuk program", df["ID"],
-                           format_func=lambda i: f"{i} · {df.set_index('ID').loc[i, 'Program']}")
-        b = cek(int(pid))
-        st.write("Tidak ada bentrok." if b.empty else b)
+    halaman_semua()
