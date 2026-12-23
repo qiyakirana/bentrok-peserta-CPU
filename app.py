@@ -1,6 +1,6 @@
 """Cek Bentrok Peserta - versi sederhana.
 
-Upload daftar peserta (template Detail Peserta + kolom Tanggal Pendidikan)
+Upload daftar peserta (template: PN, Nama, Area, ..., TGL PENDIDIKAN)
 -> "Data saved" + daftar PN yang bentrok (sudah terdaftar di program lain
 pada tanggal yang sama, dari akademi mana pun).
 
@@ -17,18 +17,15 @@ import pandas as pd
 import streamlit as st
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy import create_engine, text
 
 AKADEMI = ["BEA", "LEA", "MBA", "REA", "RMA", "TIA", "WBA"]
-KOTA = ["Medan", "Pekanbaru", "Padang", "Palembang", "Bandar Lampung", "Jakarta 1", "Jakarta 2", "Jakarta 3",
-        "Bandung", "Semarang", "Yogyakarta", "Surabaya", "Malang", "Denpasar", "Banjarmasin", "Makassar",
-        "Manado", "Jayapura"]
-REGIONAL = [f"Region {i:02d} {k}" for i, k in enumerate(KOTA, 1)]
-KOLOM = ["No", "Kel", "Peran", "Nama", "PN", "Asal", "Regional", "Unit Kerja", "Corporate Title", "JG/PG", "JK",
-         "Tanggal Pendidikan"]
-SIMPAN = {"Kel": "kel", "Peran": "peran", "Asal": "asal", "Regional": "regional", "Unit Kerja": "uker",
-          "Corporate Title": "corporate_title", "JG/PG": "jgpg", "JK": "jk"}
+TGL = "TGL PENDIDIKAN"
+KOLOM = ["PN", "Nama", "Area", "Sub Area", "Cost Centre", "Orgeh", "Tipe Uker", "Jabatan 1", "Jabatan 2",
+         "Corp Title", "JGPG", TGL]
+SIMPAN = {"Area": "area", "Sub Area": "sub_area", "Cost Centre": "cost_centre", "Orgeh": "orgeh",
+          "Tipe Uker": "tipe_uker", "Jabatan 1": "jabatan1", "Jabatan 2": "jabatan2",
+          "Corp Title": "corp_title", "JGPG": "jgpg"}
 
 
 # ---------- database ----------
@@ -86,7 +83,7 @@ def simpan(akademi, nama, peserta, oleh):
 def cek(pid):
     """PN di program `pid` yang juga ikut program lain pada tanggal yang sama."""
     q = text("""
-        SELECT a.pn AS "PN", s.nama AS "Nama", s.uker AS "Unit Kerja", a.tanggal AS "Tanggal bentrok",
+        SELECT a.pn AS "PN", s.nama AS "Nama", s.area AS "Area", s.sub_area AS "Sub Area", a.tanggal AS "Tanggal bentrok",
                p2.nama AS "Bentrok dengan program", p2.akademi AS "Akademi"
         FROM kehadiran a
         JOIN peserta s ON s.program_id = a.program_id AND s.pn = a.pn
@@ -153,7 +150,7 @@ def baca_tanggal(v):
 
 
 def baca_file(f):
-    """Kembalikan (peserta, info). Kolom wajib: PN, Nama, Tanggal Pendidikan."""
+    """Kembalikan (peserta, PN ganda). Kolom wajib: PN, Nama, TGL PENDIDIKAN."""
     mentah = pd.read_excel(f, header=None, dtype=object) if f.name.lower().endswith("xlsx") \
         else pd.read_csv(f, header=None, dtype=object)
     baris = next((i for i in range(min(15, len(mentah)))
@@ -162,20 +159,26 @@ def baca_file(f):
         raise ValueError("Header 'PN' tidak ditemukan. Pakai template.")
     df = mentah.iloc[baris + 1:].copy()
     df.columns = [str(x).strip() for x in mentah.iloc[baris]]
-    kol = {c.lower(): c for c in df.columns}
-    for wajib in ("pn", "nama", "tanggal pendidikan"):
-        if wajib not in kol:
-            raise ValueError(f"Kolom '{wajib.title()}' tidak ditemukan. Pakai template.")
-    df = df.rename(columns={kol[k.lower()]: k for k in KOLOM if k.lower() in kol})
+    kol = {re.sub(r"[^a-z0-9]", "", c.lower()): c for c in df.columns}  # "Cost Center", "JG/PG" tetap dikenali
+    alias = {"tanggalpendidikan": "tglpendidikan", "costcenter": "costcentre", "corporatetitle": "corptitle",
+             "jabatan": "jabatan1"}
+    for a, b in alias.items():
+        if a in kol and b not in kol:
+            kol[b] = kol[a]
+    kunci = lambda k: re.sub(r"[^a-z0-9]", "", k.lower())
+    for wajib in ("PN", "Nama", TGL):
+        if kunci(wajib) not in kol:
+            raise ValueError(f"Kolom '{wajib}' tidak ditemukan. Pakai template.")
+    df = df.rename(columns={kol[kunci(k)]: k for k in KOLOM if kunci(k) in kol})
     df["PN"] = df["PN"].map(lambda v: "" if pd.isna(v) else rapikan_pn(v))
     df = df[df["PN"] != ""].copy()
     if df.empty:
         raise ValueError("Tidak ada PN di file.")
-    df["Tanggal Pendidikan"] = df["Tanggal Pendidikan"].ffill()  # cukup diisi di baris pertama
+    df[TGL] = df[TGL].ffill()  # cukup diisi di baris pertama
     salah, tgl = [], []
     for _, r in df.iterrows():
         try:
-            t = baca_tanggal(r["Tanggal Pendidikan"]) if pd.notna(r["Tanggal Pendidikan"]) else []
+            t = baca_tanggal(r[TGL]) if pd.notna(r[TGL]) else []
             if not t:
                 raise ValueError("tanggal kosong")
         except ValueError as ex:
@@ -183,7 +186,7 @@ def baca_file(f):
             t = []
         tgl.append(t)
     if salah:
-        raise ValueError("Tanggal Pendidikan bermasalah → " + "; ".join(salah[:5]))
+        raise ValueError(f"{TGL} bermasalah → " + "; ".join(salah[:5]))
     df["Tanggal"] = tgl
     for k in ["Nama"] + list(SIMPAN):
         df[k] = df[k].map(lambda v: "" if pd.isna(v) else str(v).strip()) if k in df else ""
@@ -202,21 +205,17 @@ def template():
         c.fill = PatternFill("solid", fgColor="0857C3")
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c.border = Border(tepi, tepi, tepi, tepi)
-    for kol, w in zip("ABCDEFGHIJKL", [5, 6, 20, 26, 11, 14, 24, 26, 18, 13, 5, 30]):
+    for kol, w in zip("ABCDEFGHIJKL", [11, 26, 22, 24, 16, 30, 11, 22, 22, 18, 12, 30]):
         ws.column_dimensions[kol].width = w
-    for r in range(2, 202):
-        ws[f"E{r}"].number_format = "@"  # PN sebagai teks supaya nol di depan aman
+    for r in range(2, 502):
+        ws[f"A{r}"].number_format = "@"  # PN sebagai teks supaya nol di depan aman
         ws[f"L{r}"].number_format = "@"
-    for rumus, sel in ((f'"{",".join(REGIONAL)}"', "G2:G201"), ('"L,P"', "K2:K201")):
-        dv = DataValidation(type="list", formula1=rumus, allow_blank=True)
-        ws.add_data_validation(dv)
-        dv.add(sel)
     ws.freeze_panes = "A2"
     p = wb.create_sheet("Petunjuk")
     for baris in [["Petunjuk pengisian"], [],
-                  ["Kolom wajib", "Nama, PN, Tanggal Pendidikan"],
+                  ["Kolom wajib", "PN, Nama, TGL PENDIDIKAN"],
                   ["PN", "8 digit, contoh 00012345 (nol di depan boleh tidak ditulis)"],
-                  ["Tanggal Pendidikan", "Cukup diisi di baris pertama kalau semua peserta tanggalnya sama"],
+                  ["TGL PENDIDIKAN", "Cukup diisi di baris pertama kalau semua peserta tanggalnya sama"],
                   ["  Satu hari", "11/01/2027"],
                   ["  Berurutan", "11/01/2027 - 13/01/2027"],
                   ["  Tidak berurutan", "12/01/2027, 14/01/2027"],
@@ -263,7 +262,7 @@ with tab1:
     akademi = c1.selectbox("Akademi", AKADEMI, key=f"ak{k}")
     nama = c2.text_input("Nama program + batch", key=f"nm{k}")
     oleh = c1.text_input("Nama / PN penginput", key="oleh")  # penginput tetap diingat
-    f = st.file_uploader("Upload daftar peserta (pakai template, termasuk kolom Tanggal Pendidikan)",
+    f = st.file_uploader("Upload daftar peserta (pakai template, termasuk kolom TGL PENDIDIKAN)",
                          type=["xlsx", "csv"], key=f"fl{k}")
 
     if f is not None:
