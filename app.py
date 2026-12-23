@@ -1,8 +1,8 @@
 """Cek Bentrok Peserta - versi sederhana.
 
 Upload daftar peserta (template: PN, Nama, Area, ..., TGL PENDIDIKAN)
--> "Data saved" + daftar PN yang bentrok (sudah terdaftar di program lain
-pada tanggal yang sama, dari akademi mana pun).
+-> dicek dulu -> kalau tidak bentrok baru bisa disimpan.
+Nama pendidikan + tanggal sama dengan yang sudah ada -> tanya input ulang (data lama diganti).
 
 Database:
 - Uji coba: SQLite (file bentrok.db), tanpa setting apa pun.
@@ -61,12 +61,67 @@ def mesin():
     return e
 
 
-def simpan(akademi, nama, peserta, oleh):
-    """peserta: DataFrame dengan kolom PN, Nama, Tanggal (list date), dan kolom SIMPAN."""
+def kunci_nama(n):
+    return " ".join(str(n).lower().split())
+
+
+def cek_calon(peserta, kecuali=(), c=None):
+    """Cek file SEBELUM disimpan: PN yang sudah ikut program lain di tanggal yang sama.
+    `kecuali` = ID program lama yang akan diganti (tidak dihitung bentrok)."""
+    pns = peserta["PN"].tolist()
+    hari = sorted({t for ts in peserta["Tanggal"] for t in ts})
+    q = text("""SELECT k.pn, k.tanggal, p.id, p.nama, p.akademi
+                FROM kehadiran k JOIN program p ON p.id = k.program_id
+                WHERE k.tanggal BETWEEN :a AND :b""")
+    tutup = c is None
+    c = c or mesin().connect()
+    try:
+        ada = pd.DataFrame(c.execute(q, dict(a=hari[0], b=hari[-1])).fetchall(),
+                           columns=["pn", "tanggal", "id", "nama", "akademi"])
+    finally:
+        if tutup:
+            c.close()
+    kosong = pd.DataFrame(columns=["PN", "Nama", "Area", "Sub Area", "Tanggal bentrok",
+                                   "Bentrok dengan program", "Akademi"])
+    if ada.empty:
+        return kosong
+    ada["tanggal"] = pd.to_datetime(ada["tanggal"]).dt.date
+    ada = ada[ada["pn"].isin(pns) & ~ada["id"].isin(list(kecuali))]
+    calon = peserta[["PN", "Nama", "Area", "Sub Area", "Tanggal"]].explode("Tanggal")
+    hasil = calon.merge(ada, left_on=["PN", "Tanggal"], right_on=["pn", "tanggal"])
+    if hasil.empty:
+        return kosong
+    hasil = hasil.rename(columns={"Tanggal": "Tanggal bentrok", "nama": "Bentrok dengan program",
+                                  "akademi": "Akademi"})
+    return hasil[kosong.columns].sort_values(["PN", "Tanggal bentrok"]).reset_index(drop=True)
+
+
+def cari_sama(nama, peserta):
+    """ID program lama dengan nama sama (huruf besar/kecil & spasi diabaikan) dan tanggal persis sama."""
+    hari = {t for ts in peserta["Tanggal"] for t in ts}
+    with mesin().connect() as c:
+        rows = c.execute(text("""SELECT p.id, p.nama, k.tanggal FROM program p
+                                 JOIN kehadiran k ON k.program_id = p.id""")).fetchall()
+    per = {}
+    for pid, nm, t in rows:
+        if kunci_nama(nm) == kunci_nama(nama):
+            per.setdefault(pid, set()).add(pd.to_datetime(t).date())
+    return [pid for pid, ts in per.items() if ts == hari]
+
+
+def simpan(akademi, nama, peserta, oleh, ganti=()):
+    """Simpan program + peserta. `ganti` = ID program lama yang dihapus lalu diganti.
+    Dicek ulang di dalam kunci: kalau ternyata bentrok (ada yang input duluan), batal."""
     e = mesin()
     with e.begin() as c:
         if e.dialect.name == "postgresql":
             c.execute(text("SELECT pg_advisory_xact_lock(4242)"))  # input bersamaan tetap aman
+        bentrok = cek_calon(peserta, ganti, c)
+        if not bentrok.empty:
+            return None, bentrok
+        for pid_lama in ganti:
+            for tabel, kol in (("kehadiran", "program_id"), ("peserta", "program_id"), ("program", "id")):
+                c.execute(text(f"DELETE FROM {tabel} WHERE {kol} = :p"), dict(p=pid_lama))
         pid = c.execute(text("""INSERT INTO program (akademi, nama, input_oleh, input_pada)
             VALUES (:a, :n, :o, :w) RETURNING id"""),
             dict(a=akademi, n=nama, o=oleh, w=datetime.now().isoformat(timespec="seconds"))).scalar()
@@ -77,7 +132,7 @@ def simpan(akademi, nama, peserta, oleh):
              for _, r in peserta.iterrows()])
         c.execute(text("INSERT INTO kehadiran VALUES (:p, :pn, :t)"),
                   [dict(p=pid, pn=r["PN"], t=t) for _, r in peserta.iterrows() for t in r["Tanggal"]])
-    return pid, cek(pid)
+    return pid, bentrok
 
 
 def cek(pid):
@@ -234,7 +289,8 @@ st.set_page_config(page_title="Cek Bentrok Peserta", page_icon="📅", layout="w
 st.title("Cek Bentrok Peserta")
 tab1, tab2 = st.tabs(["Input peserta", "Semua program"])
 
-with tab1:
+
+def halaman_input():
     k = st.session_state.setdefault("form", 0)  # angka ini naik = semua isian kosong lagi
 
     def form_baru():
@@ -246,17 +302,10 @@ with tab1:
     c00.button("🔄 Upload file baru", on_click=form_baru, key="baru_atas")
 
     hasil = st.session_state.get("hasil")
-    if hasil:
-        st.success(hasil["pesan"])
-        if hasil["dobel"]:
-            st.info(f"PN ganda di file ini, hanya disimpan sekali: {', '.join(hasil['dobel'])}")
-        if hasil["bentrok"].empty:
-            st.success("Tidak ada PN yang bentrok.")
-        else:
-            st.warning(f"⚠️ {hasil['bentrok']['PN'].nunique()} PN bentrok dengan program lain di hari yang sama:")
-            st.dataframe(hasil["bentrok"], hide_index=True, width="stretch")
+    if hasil:  # sudah tersimpan
+        st.success(hasil)
         st.button("🔄 Upload file baru", on_click=form_baru, type="primary", key="baru_bawah")
-        st.stop()
+        return
 
     c1, c2 = st.columns(2)
     akademi = c1.selectbox("Akademi", AKADEMI, key=f"ak{k}")
@@ -265,24 +314,59 @@ with tab1:
     f = st.file_uploader("Upload daftar peserta (pakai template, termasuk kolom TGL PENDIDIKAN)",
                          type=["xlsx", "csv"], key=f"fl{k}")
 
-    if f is not None:
-        try:
-            peserta, dobel = baca_file(f)
-            hari = sorted({t for ts in peserta["Tanggal"] for t in ts})
-            st.caption(f"{len(peserta)} peserta · tanggal: " + ", ".join(t.strftime("%a %d/%m/%Y") for t in hari))
-        except Exception as ex:
-            st.error(f"File tidak bisa dibaca: {ex}")
-            peserta = None
+    if f is None or not nama.strip():
+        st.info("Isi nama program dan upload file. Data dicek dulu, belum langsung tersimpan.")
+        return
+    try:
+        peserta, dobel = baca_file(f)
+    except Exception as ex:
+        st.error(f"File tidak bisa dibaca: {ex}")
+        return
 
-    if st.button("Simpan", type="primary", key=f"sv{k}"):
-        if not nama.strip() or f is None:
-            st.error("Nama program dan file peserta wajib diisi.")
-        elif peserta is not None:
-            pid, bentrok = simpan(akademi, nama.strip(), peserta, oleh.strip())
-            st.session_state.hasil = dict(
-                pesan=f"✅ Data saved: {len(peserta)} peserta untuk '{nama.strip()}' (ID {pid}).",
-                dobel=dobel, bentrok=bentrok)
-            st.rerun()
+    hari = sorted({t for ts in peserta["Tanggal"] for t in ts})
+    st.caption(f"{len(peserta)} peserta · tanggal: " + ", ".join(t.strftime("%a %d/%m/%Y") for t in hari))
+    if dobel:
+        st.info(f"PN ganda di file ini, hanya disimpan sekali: {', '.join(dobel)}")
+
+    sama = cari_sama(nama, peserta)
+    bentrok = cek_calon(peserta, sama)
+
+    if not bentrok.empty:  # ada bentrok -> tidak bisa disimpan
+        st.error(f"⚠️ {bentrok['PN'].nunique()} PN bentrok dengan program lain di hari yang sama. "
+                 "Data BELUM disimpan. Perbaiki file, lalu upload file baru.")
+        st.dataframe(bentrok, hide_index=True, width="stretch")
+        st.button("🔄 Upload file baru", on_click=form_baru, type="primary", key=f"ul{k}")
+        return
+
+    st.success("✅ Tidak ada PN yang bentrok. Data siap disimpan.")
+    ganti = ()
+    if sama:
+        st.warning("**PENDIDIKAN SUDAH TERINPUT. APAKAH ANDA INGIN MENGINPUT ULANG?**  \n"
+                   "Kalau ya, data sebelumnya untuk pendidikan ini akan dihapus dan diganti dengan file ini.")
+        y, t = st.columns(2)
+        if y.button("Ya, input ulang", type="primary", key=f"ya{k}"):
+            ganti = tuple(sama)
+        else:
+            t.button("Tidak, batal", on_click=form_baru, key=f"tdk{k}")
+            return
+    else:
+        s1, s2 = st.columns(2)
+        if not s1.button("💾 Simpan data", type="primary", key=f"sv{k}"):
+            s2.button("Batal", on_click=form_baru, key=f"bt{k}")
+            return
+
+    pid, telat = simpan(akademi, nama.strip(), peserta, oleh.strip(), ganti)
+    if pid is None:  # ada yang menyimpan duluan di detik yang sama
+        st.error("Barusan ada data lain yang tersimpan dan bikin bentrok. Cek ulang:")
+        st.dataframe(telat, hide_index=True, width="stretch")
+        return
+    st.session_state.hasil = (f"✅ Data saved: {len(peserta)} peserta untuk '{nama.strip()}' (ID {pid})."
+                              + (" Data sebelumnya sudah diganti." if ganti else ""))
+    st.rerun()
+
+
+with tab1:
+    halaman_input()
 
 with tab2:
     df = semua()
