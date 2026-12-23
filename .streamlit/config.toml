@@ -1,0 +1,16 @@
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+primaryColor = "#0857c3"
+backgroundColor = "#f4f8fd"
+secondaryBackgroundColor = "#e6f1fc"
+textColor = "#0b2a57"
+linkColor = "#0857c3"
+borderColor = "#bcdcf3"
+baseRadius = "10px"
